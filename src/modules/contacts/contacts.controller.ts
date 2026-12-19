@@ -54,6 +54,8 @@ import {
   MAX_CUSTOMER_FILES_PER_UPLOAD,
 } from './contact-file-upload.config';
 import { TemporaryUploadCleanupInterceptor } from '../messages/temporary-upload-cleanup.interceptor';
+import { CONTACT_AVATAR_UPLOAD_OPTIONS } from './contact-avatar-upload.config';
+import { CustomerLeadStatus } from '../../common/enums/customer-lead-status.enum';
 
 @ApiTags('Customer Contacts')
 @ApiBearerAuth()
@@ -71,13 +73,19 @@ export class ContactsController {
   ) {}
 
   @Post()
-  @ApiOperation({ summary: 'Create a customer contact without platform login' })
+  @UseInterceptors(FileInterceptor('avatar', CONTACT_AVATAR_UPLOAD_OPTIONS))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ schema: contactMultipartSchema(CreateContactDto, true) })
+  @ApiOperation({
+    summary: 'Create a customer contact and optionally upload an avatar',
+  })
   create(
     @CurrentOrg() organization: RequestOrganization,
     @CurrentUser() user: RequestUser,
     @Body() input: CreateContactDto,
+    @UploadedFile() avatar: Express.Multer.File | undefined,
   ) {
-    return this.contacts.create(organization.id, user.id, input);
+    return this.contacts.create(organization.id, user.id, input, avatar);
   }
 
   @Post('bulk')
@@ -150,9 +158,9 @@ export class ContactsController {
 
   @Get(':id/workspace')
   @ApiOperation({
-    summary: 'Get an aggregated customer workspace view',
+    summary: 'Get the complete aggregated view for one customer',
     description:
-      'Returns a bounded, organization-scoped first-paint view containing the customer profile, action capabilities and endpoint contract, CRM links, grounded commercial metrics, open tasks, upcoming meetings, recent linked calls, notes, files, and persisted insights. Unsupported insight fields remain explicitly unavailable.',
+      'This is the primary customer-details endpoint. It returns a bounded, organization-scoped view containing the customer profile, action capabilities and endpoint contract, CRM links, grounded commercial metrics, open tasks, upcoming meetings, recent linked calls, notes, files, and persisted insights. Unsupported insight fields remain explicitly unavailable.',
   })
   getWorkspace(
     @CurrentOrg() organization: RequestOrganization,
@@ -325,13 +333,30 @@ export class ContactsController {
 
   @Patch(':id')
   @ApiOperation({ summary: 'Update a customer contact' })
-  update(
+  patch(
     @CurrentOrg() organization: RequestOrganization,
     @CurrentUser() user: RequestUser,
     @Param('id') id: string,
     @Body() input: UpdateContactDto,
   ) {
     return this.contacts.update(organization.id, user.id, id, input);
+  }
+
+  @Put(':id')
+  @UseInterceptors(FileInterceptor('avatar', CONTACT_AVATAR_UPLOAD_OPTIONS))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ schema: contactMultipartSchema(UpdateContactDto, false) })
+  @ApiOperation({
+    summary: 'Update a customer contact and/or upload an avatar',
+  })
+  update(
+    @CurrentOrg() organization: RequestOrganization,
+    @CurrentUser() user: RequestUser,
+    @Param('id') id: string,
+    @Body() input: UpdateContactDto,
+    @UploadedFile() avatar: Express.Multer.File | undefined,
+  ) {
+    return this.contacts.update(organization.id, user.id, id, input, avatar);
   }
 
   @Delete(':id')
@@ -343,4 +368,88 @@ export class ContactsController {
   ) {
     return this.contacts.archive(organization.id, user.id, id);
   }
+}
+
+function contactMultipartSchema(
+  _dto: typeof CreateContactDto | typeof UpdateContactDto,
+  requireName: boolean,
+) {
+  return {
+    type: 'object',
+    ...(requireName ? { required: ['name'] } : {}),
+    properties: {
+      name: {
+        type: 'string',
+        maxLength: 200,
+        example: 'Tahid Rahman',
+      },
+      email: {
+        type: 'string',
+        format: 'email',
+        maxLength: 320,
+        example: 'tahid@example.com',
+      },
+      phone: {
+        type: 'string',
+        maxLength: 32,
+        example: '+8801812345678',
+      },
+      company: {
+        type: 'string',
+        maxLength: 200,
+        example: 'Acme Ltd.',
+      },
+      jobTitle: {
+        type: 'string',
+        maxLength: 200,
+        example: 'Operations Director',
+      },
+      avatarUrl: {
+        type: 'string',
+        format: 'uri',
+        maxLength: 500,
+        description: 'Existing hosted avatar URL. Do not combine with avatar.',
+      },
+      location: {
+        type: 'string',
+        maxLength: 300,
+        example: 'Dhaka, Bangladesh',
+      },
+      website: {
+        type: 'string',
+        format: 'uri',
+        maxLength: 500,
+        example: 'https://example.com',
+      },
+      linkedinUrl: {
+        type: 'string',
+        format: 'uri',
+        maxLength: 500,
+        example: 'https://www.linkedin.com/in/example',
+      },
+      leadStatus: {
+        type: 'string',
+        enum: Object.values(CustomerLeadStatus),
+        example: CustomerLeadStatus.NEW,
+      },
+      notes: {
+        type: 'string',
+        maxLength: 5000,
+      },
+      tags: {
+        type: 'array',
+        maxItems: 50,
+        uniqueItems: true,
+        items: { type: 'string', maxLength: 50 },
+        example: ['priority', 'customer'],
+        description: 'The only repeatable customer field.',
+      },
+      avatar: {
+        type: 'string',
+        format: 'binary',
+        description:
+          'Optional JPEG, PNG, or WebP customer avatar; maximum 5 MB. Do not combine with avatarUrl.',
+      },
+    },
+  };
 }
