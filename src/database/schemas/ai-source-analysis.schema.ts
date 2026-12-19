@@ -7,6 +7,7 @@ import {
   AiProposalSourceSchema,
   AiSentimentAnalysisSchema,
 } from './ai-action-proposal.schema';
+import type { AiStructuredSummary } from '../../common/helpers/ai-analysis-summary.helper';
 
 export type AiSourceAnalysisDocument = HydratedDocument<AiSourceAnalysis>;
 
@@ -43,19 +44,6 @@ export class TranscriptInsight {
 export const TranscriptInsightSchema =
   SchemaFactory.createForClass(TranscriptInsight);
 
-@Schema({ _id: false })
-export class AiSourceAnalysisSummary {
-  @Prop({ trim: true, maxlength: 10_000 })
-  text_summary?: string;
-
-  @Prop({ type: [String], default: [] })
-  bullet_point?: string[];
-}
-
-export const AiSourceAnalysisSummarySchema = SchemaFactory.createForClass(
-  AiSourceAnalysisSummary,
-);
-
 @Schema({ timestamps: true, collection: 'ai_source_analyses' })
 export class AiSourceAnalysis {
   @Prop({ required: true, index: true })
@@ -67,8 +55,12 @@ export class AiSourceAnalysis {
   @Prop({ type: AiProposalSourceSchema, required: true })
   source!: AiProposalSource;
 
-  @Prop({ type: AiSourceAnalysisSummarySchema })
-  summary?: AiSourceAnalysisSummary;
+  /**
+   * `{ text_summary, bullet_point[] }`. Analyses stored before the structured
+   * summary hold a plain string; read it through `aiAnalysisSummaryText`.
+   */
+  @Prop({ type: Object })
+  summary?: AiStructuredSummary | string;
 
   @Prop({ min: 0, max: 1 })
   overallConfidence?: number;

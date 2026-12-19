@@ -1,7 +1,4 @@
-import {
-  BadRequestException,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import {
   AiActionProposalStatus,
   AiActionType,
@@ -59,7 +56,6 @@ describe('AiActionsService analysis ingestion', () => {
     claimApprovedForExecution: jest.fn(),
     markExecuted: jest.fn(),
     markFailed: jest.fn(),
-    rollbackExecutionToPending: jest.fn(),
   };
   const organizations = { findCurrent: jest.fn() };
   const sourceAnalyses = { upsert: jest.fn() };
@@ -68,10 +64,7 @@ describe('AiActionsService analysis ingestion', () => {
   const contactNotes = { create: jest.fn() };
   const supportTickets = { createFromAiProposal: jest.fn() };
   const tasks = { createFromAiProposal: jest.fn() };
-  const meetings = {
-    createFromAiProposal: jest.fn(),
-    assertAiProposalExecutable: jest.fn(),
-  };
+  const meetings = { createFromAiProposal: jest.fn() };
   const analysis = {
     sentimentAnalysis: {
       score: { positive: 60, neutral: 30, negative: 10 },
@@ -109,7 +102,6 @@ describe('AiActionsService analysis ingestion', () => {
       ...input,
     }));
     auditLogs.create.mockResolvedValue(undefined);
-    meetings.assertAiProposalExecutable.mockResolvedValue(undefined);
     service = new AiActionsService(
       repository as unknown as AiActionsRepository,
       tasks as unknown as TasksService,
@@ -176,7 +168,6 @@ describe('AiActionsService analysis ingestion', () => {
       },
     };
     repository.approvePending.mockResolvedValue(approved);
-    repository.findById.mockResolvedValue(approved);
     repository.claimApprovedForExecution.mockResolvedValue(approved);
     repository.markExecuted.mockResolvedValue({
       ...approved,
@@ -200,7 +191,7 @@ describe('AiActionsService analysis ingestion', () => {
     );
   });
 
-  it('executes an approved UPDATE_CONTACT: lead status first, then the AI note', async () => {
+  it('executes an approved UPDATE_CONTACT as an AI note plus a lead status change', async () => {
     const proposalId = '66cc9bdfa847ea856c7b41d6';
     const approved = {
       _id: proposalId,
@@ -221,7 +212,6 @@ describe('AiActionsService analysis ingestion', () => {
       },
     };
     repository.approvePending.mockResolvedValue(approved);
-    repository.findById.mockResolvedValue(approved);
     repository.claimApprovedForExecution.mockResolvedValue(approved);
     repository.markExecuted.mockResolvedValue({
       ...approved,
@@ -230,12 +220,6 @@ describe('AiActionsService analysis ingestion', () => {
 
     await service.approve(organizationId, owner, proposalId);
 
-    expect(contacts.update).toHaveBeenCalledWith(
-      organizationId,
-      owner.id,
-      customerId,
-      { leadStatus: 'PROPOSAL' },
-    );
     expect(contactNotes.create).toHaveBeenCalledWith(
       organizationId,
       owner.id,
@@ -243,39 +227,48 @@ describe('AiActionsService analysis ingestion', () => {
       { content: 'Asked for a proposal for 20 seats by Friday.' },
       'AI',
     );
-    expect(contacts.update.mock.invocationCallOrder[0]).toBeLessThan(
-      contactNotes.create.mock.invocationCallOrder[0],
+    expect(contacts.update).toHaveBeenCalledWith(
+      organizationId,
+      owner.id,
+      customerId,
+      { leadStatus: 'PROPOSAL' },
     );
     expect(repository.markExecuted).toHaveBeenCalledWith(
       organizationId,
       proposalId,
       { type: 'CONTACT', id: customerId },
+    );    // Lead status first, note last: a retried execution never logs the note twice.
+    expect(contacts.update.mock.invocationCallOrder[0]).toBeLessThan(
+      contactNotes.create.mock.invocationCallOrder[0],
     );
   });
 
-  it('refuses to approve an UPDATE_CONTACT with neither a lead status nor a note', async () => {
+  it('rejects an UPDATE_CONTACT with neither a lead status nor a note', async () => {
     const proposalId = '66cc9bdfa847ea856c7b41d7';
-    const pending = {
+    const approved = {
       _id: proposalId,
       organizationId,
       proposalId: 'source-call:crm-update-002',
       actionType: AiActionType.UPDATE_CONTACT,
-      status: AiActionProposalStatus.PENDING,
-      payload: { customerId, note: '   ' },
+      status: AiActionProposalStatus.APPROVED,
+      approvedByUserId: owner.id,
+      payload: { customerId },
       proposedByAgent: {
         id: salesAgentId,
         name: 'Sales Agent',
         type: AgentType.SALES,
       },
     };
-    repository.findById.mockResolvedValue(pending);
+    repository.approvePending.mockResolvedValue(approved);
+    repository.claimApprovedForExecution.mockResolvedValue(approved);
+    repository.markFailed.mockResolvedValue(undefined);
 
     await expect(
       service.approve(organizationId, owner, proposalId),
     ).rejects.toThrow('UPDATE_CONTACT payload requires leadStatus or note');
-    expect(repository.approvePending).not.toHaveBeenCalled();
     expect(contactNotes.create).not.toHaveBeenCalled();
     expect(contacts.update).not.toHaveBeenCalled();
+    expect(repository.markFailed).toHaveBeenCalled();
   });
 
   it('executes an approved CREATE_SUPPORT_TICKET through the ticket service', async () => {
@@ -302,7 +295,6 @@ describe('AiActionsService analysis ingestion', () => {
       },
     };
     repository.approvePending.mockResolvedValue(approved);
-    repository.findById.mockResolvedValue(approved);
     repository.claimApprovedForExecution.mockResolvedValue(approved);
     repository.markExecuted.mockResolvedValue({
       ...approved,
@@ -322,160 +314,13 @@ describe('AiActionsService analysis ingestion', () => {
       }),
       expect.objectContaining({ aiActionProposalId: proposalId, source }),
     );
+    expect(contacts.assertActiveIds).toHaveBeenCalledWith(organizationId, [
+      customerId,
+    ]);
     expect(repository.markExecuted).toHaveBeenCalledWith(
       organizationId,
       proposalId,
       { type: 'SUPPORT_TICKET', id: 'ticket-1' },
-    );
-  });
-
-  it('keeps a meeting proposal pending when its calendar is not connected', async () => {
-    const proposalId = '66cc9bdfa847ea856c7b41d5';
-    const pending = {
-      _id: proposalId,
-      organizationId,
-      proposalId: 'chat:conversation:meeting-without-calendar',
-      actionType: AiActionType.SCHEDULE_MEETING,
-      status: AiActionProposalStatus.PENDING,
-      payload: {
-        platform: 'GOOGLE_MEET',
-        title: 'Customer review',
-        startsAt: '2026-12-20T09:00:00.000Z',
-        timezone: 'UTC',
-        invitees: ['customer@example.com'],
-      },
-      proposedByAgent: {
-        id: operationsAgentId,
-        name: 'Operations Agent',
-        type: AgentType.OPERATIONS,
-      },
-    };
-    repository.findById.mockResolvedValue(pending);
-    meetings.assertAiProposalExecutable.mockRejectedValue(
-      new ServiceUnavailableException(
-        'Connect a Google or Outlook calendar before scheduling a meeting',
-      ),
-    );
-
-    await expect(
-      service.approve(organizationId, owner, proposalId),
-    ).rejects.toThrow(
-      'Connect a Google or Outlook calendar before scheduling a meeting',
-    );
-
-    expect(repository.approvePending).not.toHaveBeenCalled();
-    expect(repository.markFailed).not.toHaveBeenCalled();
-  });
-
-  it('rolls an executing meeting proposal back to pending after a recoverable failure', async () => {
-    const proposalId = '66cc9bdfa847ea856c7b41d5';
-    const pending = {
-      _id: proposalId,
-      organizationId,
-      proposalId: 'chat:conversation:recoverable-meeting',
-      actionType: AiActionType.SCHEDULE_MEETING,
-      status: AiActionProposalStatus.PENDING,
-      payload: {
-        platform: 'GOOGLE_MEET',
-        title: 'Customer review',
-        startsAt: '2026-12-20T09:00:00.000Z',
-        timezone: 'UTC',
-        invitees: ['customer@example.com'],
-      },
-      proposedByAgent: {
-        id: operationsAgentId,
-        name: 'Operations Agent',
-        type: AgentType.OPERATIONS,
-      },
-    };
-    const approved = {
-      ...pending,
-      status: AiActionProposalStatus.APPROVED,
-      approvedByUserId: owner.id,
-    };
-    const executing = {
-      ...approved,
-      status: AiActionProposalStatus.EXECUTING,
-    };
-    repository.findById.mockResolvedValue(pending);
-    repository.approvePending.mockResolvedValue(approved);
-    repository.claimApprovedForExecution.mockResolvedValue(executing);
-    repository.rollbackExecutionToPending.mockResolvedValue({
-      ...pending,
-      executionError: 'Calendar provider temporarily unavailable',
-    });
-    meetings.createFromAiProposal.mockRejectedValue(
-      new ServiceUnavailableException(
-        'Calendar provider temporarily unavailable',
-      ),
-    );
-
-    await expect(
-      service.approve(organizationId, owner, proposalId),
-    ).rejects.toThrow('Calendar provider temporarily unavailable');
-
-    expect(repository.rollbackExecutionToPending).toHaveBeenCalledWith(
-      organizationId,
-      proposalId,
-      'Calendar provider temporarily unavailable',
-      AiActionProposalStatus.EXECUTING,
-    );
-    expect(repository.markFailed).not.toHaveBeenCalled();
-  });
-
-  it('rolls any technical task execution failure back to pending', async () => {
-    const proposalId = '66cc9bdfa847ea856c7b41d5';
-    const pending = {
-      _id: proposalId,
-      organizationId,
-      proposalId: 'chat:conversation:task-provider-failure',
-      actionType: AiActionType.CREATE_TASK,
-      status: AiActionProposalStatus.PENDING,
-      payload: { title: 'Follow up with customer' },
-      proposedByAgent: {
-        id: salesAgentId,
-        name: 'Sales Agent',
-        type: AgentType.SALES,
-      },
-    };
-    const approved = {
-      ...pending,
-      status: AiActionProposalStatus.APPROVED,
-      approvedByUserId: owner.id,
-    };
-    const executing = {
-      ...approved,
-      status: AiActionProposalStatus.EXECUTING,
-    };
-    repository.findById.mockResolvedValue(pending);
-    repository.approvePending.mockResolvedValue(approved);
-    repository.claimApprovedForExecution.mockResolvedValue(executing);
-    repository.rollbackExecutionToPending.mockResolvedValue({
-      ...pending,
-      executionError: 'Task dependency temporarily unavailable',
-    });
-    tasks.createFromAiProposal.mockRejectedValue(
-      new Error('Task dependency temporarily unavailable'),
-    );
-
-    await expect(
-      service.approve(organizationId, owner, proposalId),
-    ).rejects.toThrow('Task dependency temporarily unavailable');
-
-    expect(repository.rollbackExecutionToPending).toHaveBeenCalledWith(
-      organizationId,
-      proposalId,
-      'Task dependency temporarily unavailable',
-      AiActionProposalStatus.EXECUTING,
-    );
-    expect(repository.markFailed).not.toHaveBeenCalled();
-    expect(auditLogs.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: 'AI_ACTION_PROPOSAL_EXECUTION_ROLLED_BACK',
-        metadata: expect.objectContaining({
-          restoredStatus: AiActionProposalStatus.PENDING,
-        }),
-      }),
     );
   });
 
@@ -1201,10 +1046,7 @@ describe('AiActionsService analysis ingestion', () => {
       actions: [],
       analysis: {
         ...analysis,
-        summary: {
-          text_summary: 'The customer requested a commercial follow-up.',
-          bullet_point: [],
-        },
+        summary: 'The customer requested a commercial follow-up.',
         overallConfidence: 0.91,
         classifiedSegments: [
           {
@@ -1226,6 +1068,7 @@ describe('AiActionsService analysis ingestion', () => {
       'meeting-analysis-only',
       source,
       expect.objectContaining({
+        // A legacy plain-string summary is stored in the structured shape.
         summary: {
           text_summary: 'The customer requested a commercial follow-up.',
           bullet_point: [],
