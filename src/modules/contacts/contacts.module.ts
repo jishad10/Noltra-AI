@@ -54,6 +54,10 @@ import { CrmDeal, CrmDealSchema } from '../../database/schemas/crm-deal.schema';
 import { ContactCommercialSummaryService } from './contact-commercial-summary.service';
 import { ContactWorkspaceActionsService } from './contact-workspace-actions.service';
 import { ContactCrmRecordsReader } from './contact-crm-records.reader';
+import { ContactCommercialContextService } from './contact-commercial-context.service';
+import { CustomerHealthBriefingFactsService } from './customer-health-briefing-facts.service';
+import { CloudinaryImageStorageService } from '../../common/storage/cloudinary-image-storage.service';
+import { ContactAvatarStorageService } from './contact-avatar-storage.service';
 
 @Module({
   imports: [
@@ -94,6 +98,10 @@ import { ContactCrmRecordsReader } from './contact-crm-records.reader';
     ContactCommercialSummaryService,
     ContactWorkspaceActionsService,
     ContactCrmRecordsReader,
+    ContactCommercialContextService,
+    CustomerHealthBriefingFactsService,
+    CloudinaryImageStorageService,
+    ContactAvatarStorageService,
   ],
   exports: [
     ContactsService,
@@ -102,6 +110,8 @@ import { ContactCrmRecordsReader } from './contact-crm-records.reader';
     ContactActivityService,
     ContactNotesService,
     ContactFilesService,
+    ContactCommercialContextService,
+    CustomerHealthBriefingFactsService,
   ],
 })
 export class ContactsModule {}

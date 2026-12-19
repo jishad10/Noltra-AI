@@ -6,6 +6,7 @@ import { SubscriptionStatus } from '../../common/enums/subscription-status.enum'
 import { OrganizationSubscription } from '../../database/schemas/organization-subscription.schema';
 import { OrganizationsService } from '../organizations/organizations.service';
 import { PackageInquiriesService } from '../package-inquiries/package-inquiries.service';
+import { ContactSalesDto } from './dto/contact-sales.dto';
 import { DowngradeRequestDto } from './dto/downgrade-request.dto';
 import { ListSubscriptionsQueryDto } from './dto/list-subscriptions-query.dto';
 import { SpecialistRequestDto } from './dto/specialist-request.dto';
@@ -119,7 +120,7 @@ export class SubscriptionsService {
       currentPeriodEnd: input.currentPeriodEnd,
       billingInterval: input.billingInterval,
       cancelAtPeriodEnd: false,
-      snapshotLimits: this.buildSnapshot(plan),
+      snapshotLimits: this.buildSnapshot(plan, input.billingInterval),
     });
   }
 
@@ -169,9 +170,12 @@ export class SubscriptionsService {
     );
   }
 
-  private buildSnapshot(plan: SubscriptionPlan) {
+  private buildSnapshot(plan: SubscriptionPlan, billingInterval?: string) {
     return {
-      priceUsd: plan.priceUsd,
+      priceUsd:
+        billingInterval === 'year' && plan.annualPriceUsd !== undefined
+          ? Number((plan.annualPriceUsd / 12).toFixed(2))
+          : plan.priceUsd,
       aiActionsPerMonth: plan.aiActionsPerMonth,
       crmContactsLimit: plan.crmContactsLimit,
       callMinutesPerMonth: plan.callMinutesPerMonth,
@@ -180,6 +184,9 @@ export class SubscriptionsService {
       aiAgentsIncluded: plan.aiAgentsIncluded,
       extraAiActionPriceUsd: plan.extraAiActionPriceUsd,
       extraCallMinutePriceUsd: plan.extraCallMinutePriceUsd,
+      extraMeetingHourPriceUsd: plan.extraMeetingHourPriceUsd,
+      extraAiCallMinute: plan.extraAiCallMinute ?? plan.extraMeetingHourPriceUsd,
+      extraAiCallMinutePriceUsd: plan.extraAiCallMinutePriceUsd ?? plan.extraMeetingHourPriceUsd,
     };
   }
 
@@ -234,6 +241,34 @@ export class SubscriptionsService {
     });
 
     return { message: 'A specialist will reach out to schedule your call' };
+  }
+
+  // Contact Sales — user submits a sales inquiry from the user dashboard.
+  async contactSales(
+    organizationId: string,
+    requester: Requester,
+    dto: ContactSalesDto,
+  ) {
+    const organization =
+      await this.organizationsService.findCurrent(organizationId);
+
+    await this.packageInquiriesService.create({
+      packageType: PackageType.CONTACT_SALES,
+      organizationId,
+      fullName: requester.fullName,
+      email: requester.email,
+      message: [
+        `Organization "${organization.name}" submitted a Contact Sales request.`,
+        `Subject: ${dto.subject}`,
+        `Message: ${dto.message}`,
+        dto.note ? `Additional note: ${dto.note}` : undefined,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      acceptContactConsent: true,
+    });
+
+    return { message: 'Your inquiry has been submitted. Our sales team will reach out shortly.' };
   }
 
   // Backs the admin "Subscriptions" table: search by org name, filter by
