@@ -5,6 +5,7 @@ import {
 } from '../../../database/schemas/ai-action-proposal.schema';
 import { AgentType } from '../../../common/enums/agent-type.enum';
 import { TranscriptInsightCategory } from '../../../database/schemas/ai-source-analysis.schema';
+import type { AiStructuredSummary } from '../../../common/helpers/ai-analysis-summary.helper';
 
 export type AiClassifiedTranscriptSegment = {
   id: string;
@@ -26,12 +27,8 @@ export type AiClarificationQuestionInput = {
 };
 
 export type AiAnalysisSummary = {
-  summary?:
-    | {
-        text_summary?: string;
-        bullet_point?: string[];
-      }
-    | string;
+  /** `{ text_summary, bullet_point }`; a plain string from older AI builds is still accepted. */
+  summary?: AiStructuredSummary | string;
   overallConfidence?: number;
   sentimentAnalysis: {
     score: {
