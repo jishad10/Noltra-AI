@@ -49,7 +49,6 @@ import { ContactEnquiriesModule } from './modules/contact-enquiries/contact-enqu
 import { AdminMeetingCalendarModule } from './modules/admin-meeting-calendar/admin-meeting-calendar.module';
 import { BusinessMemoryModule } from './modules/business-memory/business-memory.module';
 import { OrgTeamModule } from './modules/org-team/org-team.module';
-import { RevenueAnalyticsModule } from './modules/revenue-analytics/revenue-analytics.module';
 import { SupportTicketsModule } from './modules/support-tickets/support-tickets.module';
 import { ProactiveModule } from './modules/proactive/proactive.module';
 import { KnowledgeBaseModule } from './modules/knowledge-base/knowledge-base.module';
@@ -107,7 +106,6 @@ import { KnowledgeBaseModule } from './modules/knowledge-base/knowledge-base.mod
     ContactEnquiriesModule,
     AdminMeetingCalendarModule,
     BusinessMemoryModule,
-    RevenueAnalyticsModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

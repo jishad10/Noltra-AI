@@ -54,7 +54,10 @@ import { ContactsService } from '../contacts/contacts.service';
 import { ContactNotesService } from '../contacts/contact-notes.service';
 import { CustomerNoteSource } from '../../common/enums/customer-note-source.enum';
 import { SupportTicketsService } from '../support-tickets/support-tickets.service';
-import { aiAnalysisSummaryText } from '../../common/helpers/ai-analysis-summary.helper';
+import {
+  aiAnalysisSummaryText,
+  normalizeAiAnalysisSummary,
+} from '../../common/helpers/ai-analysis-summary.helper';
 
 type StoredProposal = AiActionProposal & {
   _id: unknown;
@@ -532,28 +535,6 @@ export class AiActionsService {
 
   async approve(organizationId: string, actor: RequestUser, id: string) {
     this.assertObjectId(id);
-    const beforeApproval = await this.getStored(organizationId, id);
-    if (beforeApproval.status === AiActionProposalStatus.EXECUTED) {
-      return { ...this.toResponse(beforeApproval), duplicate: true };
-    }
-    if (
-      beforeApproval.status === AiActionProposalStatus.PENDING ||
-      beforeApproval.status === AiActionProposalStatus.APPROVED
-    ) {
-      try {
-        await this.assertExecutionPreconditions(beforeApproval);
-      } catch (error) {
-        if (beforeApproval.status === AiActionProposalStatus.APPROVED) {
-          await this.repository.rollbackExecutionToPending(
-            organizationId,
-            id,
-            this.errorMessage(error),
-            AiActionProposalStatus.APPROVED,
-          );
-        }
-        throw error;
-      }
-    }
     const reviewer = this.reviewer(actor);
     const approvedNow = await this.repository.approvePending(
       organizationId,
@@ -770,56 +751,20 @@ export class AiActionsService {
       };
     } catch (error) {
       const message = this.errorMessage(error);
-      // Provider operations cannot participate in a MongoDB transaction. Use
-      // an atomic compare-and-set compensation instead: an execution error
-      // returns the proposal to an editable/re-approvable state and clears the
-      // stale approval lease. The provider error is retained for the UI.
-      await this.repository.rollbackExecutionToPending(
-        proposal.organizationId,
-        proposalId,
-        message,
-        AiActionProposalStatus.EXECUTING,
-      );
+      await this.repository
+        .markFailed(proposal.organizationId, proposalId, message)
+        .catch(() => undefined);
       await this.auditLogs
         .create({
           organizationId: proposal.organizationId,
           userId: creatorUserId,
-          action: 'AI_ACTION_PROPOSAL_EXECUTION_ROLLED_BACK',
+          action: 'AI_ACTION_PROPOSAL_EXECUTION_FAILED',
           resourceType: 'AiActionProposal',
           resourceId: proposalId,
-          metadata: {
-            actionType: proposal.actionType,
-            error: message,
-            restoredStatus: AiActionProposalStatus.PENDING,
-          },
+          metadata: { actionType: proposal.actionType, error: message },
         })
         .catch(() => undefined);
       throw error;
-    }
-  }
-
-  private async assertExecutionPreconditions(proposal: StoredProposal) {
-    const payload = await this.validatePayload(
-      proposal.actionType,
-      proposal.payload,
-      undefined,
-      proposal.organizationId,
-    );
-    if (proposal.actionType === AiActionType.CREATE_TASK) {
-      const taskPayload = this.withCustomerContact(
-        payload as AiTaskActionPayloadDto,
-      );
-      await this.assertValidAssignee(
-        proposal.organizationId,
-        taskPayload.assignedToUserId,
-      );
-      return;
-    }
-    if (proposal.actionType === AiActionType.SCHEDULE_MEETING) {
-      await this.meetings.assertAiProposalExecutable(
-        proposal.organizationId,
-        this.withCustomerContact(payload as AiMeetingActionPayloadDto),
-      );
     }
   }
 
@@ -1212,7 +1157,14 @@ export class AiActionsService {
     ) {
       throw new BadRequestException('AI returned an invalid analysis summary');
     }
-    const summary = this.normalizeSummary(analysis.summary);
+    let summary: ReturnType<typeof normalizeAiAnalysisSummary>;
+    try {
+      summary = normalizeAiAnalysisSummary(analysis.summary);
+    } catch (error) {
+      throw new BadRequestException(
+        `AI returned an invalid analysis summary: ${(error as Error).message}`,
+      );
+    }
     const derivedConfidence = actions.length
       ? actions.reduce((total, action) => total + action.confidence, 0) /
         actions.length
@@ -1250,38 +1202,6 @@ export class AiActionsService {
         Object.entries(patterns).filter(([, value]) => value !== undefined),
       ),
       classifiedSegments,
-    };
-  }
-
-  private normalizeSummary(analysis: AiAnalysisSummary['summary']) {
-    if (!analysis) return undefined;
-    if (typeof analysis === 'string') {
-      const text_summary = analysis.trim();
-      if (text_summary.length > 10_000) {
-        throw new BadRequestException('AI returned an invalid analysis summary');
-      }
-      return text_summary ? { text_summary, bullet_point: [] } : undefined;
-    }
-    const text_summary = analysis.text_summary?.trim();
-    const bullet_point = analysis.bullet_point;
-    if (
-      (text_summary && text_summary.length > 10_000) ||
-      (bullet_point &&
-        (!Array.isArray(bullet_point) ||
-          bullet_point.length > 100 ||
-          bullet_point.some(
-            (point) =>
-              typeof point !== 'string' ||
-              !point.trim() ||
-              point.trim().length > 2_000,
-          )))
-    ) {
-      throw new BadRequestException('AI returned an invalid analysis summary');
-    }
-    if (!text_summary && !bullet_point?.length) return undefined;
-    return {
-      ...(text_summary ? { text_summary } : {}),
-      bullet_point: bullet_point?.map((point) => point.trim()) || [],
     };
   }
 
